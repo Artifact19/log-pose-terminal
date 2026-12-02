@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
@@ -37,8 +38,14 @@ class ForecastService:
         t = ticker.upper()
         h = horizon or settings.DEFAULT_HORIZON
 
-        # Auto-reconcile first per section 6.4
-        reconciliation_service.resolve_pending_forecasts(t)
+        # Auto-reconcile in background so forecast generation is not blocked by Yahoo Finance
+        def _bg_reconcile():
+            try:
+                reconciliation_service.resolve_pending_forecasts(t)
+            except Exception as exc:
+                logger.warning(f"Background reconciliation failed for {t}: {exc}")
+
+        threading.Thread(target=_bg_reconcile, daemon=True).start()
 
         with Session(engine) as session:
             active_model = model_repo.get_active(session, t)
@@ -63,6 +70,20 @@ class ForecastService:
         local_artifact = artifact_service.ensure_local_artifact(
             t, active_model.version_tag, active_model.artifact_path
         )
+
+        if not local_artifact.is_file():
+            if t not in settings.SUPPORTED_TICKERS:
+                raise ValueError(f"Model artifact missing for unsupported ticker '{t}'.")
+            train_horizon = min(max(h, settings.DEFAULT_HORIZON), settings.MAX_HORIZON)
+            try:
+                job_info = retrain_service.trigger_retrain(t, force=True, as_of=as_of, horizon=train_horizon)
+                job_id = job_info.get("job_id", "in-progress")
+            except RuntimeError:
+                job_id = "in-progress"
+            raise HTTPException(
+                status_code=202,
+                detail=f"Model artifact for {t} was cleared after server restart. Automated training job '{job_id}' ({train_horizon}-day horizon) is running in background. Please wait ~45-90s and try again.",
+            )
 
         b_horizon = 5
         try:

@@ -73,10 +73,16 @@ class ArtifactService:
             return cache_dest
 
         # Attempt download from Supabase Storage
+        is_local_path = (
+            artifact_path.startswith("/")
+            or artifact_path.startswith(".")
+            or ":\\" in artifact_path
+            or ":/" in artifact_path
+        )
         storage_key = (
-            artifact_path
-            if "/" in artifact_path and not artifact_path.startswith(".")
-            else f"{ticker.upper()}/{version_tag}/bundle.joblib"
+            f"{ticker.upper()}/{version_tag}/bundle.joblib"
+            if is_local_path or "/" not in artifact_path
+            else artifact_path
         )
 
         client = self._get_client()

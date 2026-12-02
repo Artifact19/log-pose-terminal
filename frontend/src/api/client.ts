@@ -109,6 +109,19 @@ async function getAuthHeader(): Promise<Record<string, string>> {
 
 interface RequestOptions extends RequestInit {
   timeoutMs?: number;
+  allowAccepted?: boolean;
+}
+
+export class ApiError extends Error {
+  status: number;
+  body?: any;
+
+  constructor(message: string, status: number, body?: any) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
 }
 
 async function request<T>(
@@ -119,7 +132,7 @@ async function request<T>(
   const url = `${API_BASE}${endpoint}`;
   const authHeaders = await getAuthHeader();
 
-  const timeoutMs = options?.timeoutMs ?? 12000; // 12s default for light GETs
+  const timeoutMs = options?.timeoutMs ?? 25000; // 25s default for light GETs
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -142,19 +155,26 @@ async function request<T>(
     if (res.status === 405 || contentType.includes("text/html")) {
       if (fallbackGenerator) {
         console.warn(`[Log Pose] Backend unreachable at ${url} (${res.status}). Using local standalone engine.`);
-        setBackendState(false, true);
+        if (!_isWakingUp) {
+          setBackendState(false, true);
+        }
         return fallbackGenerator();
       }
+      throw new ApiError(`Backend unreachable (${res.status})`, res.status);
     }
 
     if (res.status === 202) {
       setBackendState(false, false);
-      let msg = "Model is currently training in the background. Please try again in ~30s.";
+      if (options?.allowAccepted) {
+        return (await res.json()) as T;
+      }
+      let msg = "Model is currently training in the background. Please try again in ~30-60s.";
+      let body: any = null;
       try {
-        const body = await res.json();
-        if (body.detail) msg = body.detail;
+        body = await res.json();
+        if (body?.detail) msg = body.detail;
       } catch {}
-      throw new Error(msg);
+      throw new ApiError(msg, 202, body);
     }
 
     if (!res.ok) {
@@ -166,17 +186,24 @@ async function request<T>(
         }
       } catch {}
 
-      // If server returned 400 or 403 or 422, this is a real backend response, not a failure to reach server
-      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 409 || res.status === 422) {
+      // Real HTTP application responses from backend (not connectivity failures)
+      if (
+        res.status === 400 ||
+        res.status === 401 ||
+        res.status === 403 ||
+        res.status === 404 ||
+        res.status === 409 ||
+        res.status === 422
+      ) {
         setBackendState(false, false);
-        throw new Error(errorDetail);
+        throw new ApiError(errorDetail, res.status);
       }
 
       if (fallbackGenerator) {
         console.warn(`[Log Pose] API error (${errorDetail}). Using local engine fallback.`);
         return fallbackGenerator();
       }
-      throw new Error(errorDetail);
+      throw new ApiError(errorDetail, res.status);
     }
 
     setBackendState(false, false);
@@ -184,10 +211,17 @@ async function request<T>(
   } catch (err: any) {
     clearTimeout(timeoutId);
 
+    // Never swallow real backend HTTP / 202 responses into local mock fallback
+    if (err instanceof ApiError) {
+      throw err;
+    }
+
     // If aborted or network error, use fallback if available
     if (fallbackGenerator) {
       console.warn(`[Log Pose] Network error (${err.message}). Using local engine fallback.`);
-      setBackendState(false, true);
+      if (!_isWakingUp) {
+        setBackendState(false, true);
+      }
       return fallbackGenerator();
     }
     throw err;
@@ -212,7 +246,7 @@ export const api = {
     forceNew: boolean = false,
     sentimentScore?: number
   ) => {
-    // 120s timeout for ML forecasting pipeline
+    // 120s timeout for ML forecasting pipeline (surface 202/errors rather than falling back to unsaved mocks)
     const run = await request<ForecastRunDetail>(
       "/forecast",
       {
@@ -225,8 +259,7 @@ export const api = {
           force_new: forceNew || false,
           sentiment_score: sentimentScore,
         }),
-      },
-      () => generateMockForecast(ticker, horizon, asOf, sentimentScore)
+      }
     );
 
     // Only cache in localStorage for local display; do NOT write mock forecasts to Supabase ledger
@@ -334,41 +367,33 @@ export const api = {
     );
   },
 
-  getActiveModel: async (ticker: string) => {
-    return request<ModelVersion>(
-      `/models/active?ticker=${encodeURIComponent(ticker)}`,
-      undefined,
-      () => {
-        const all = getStoredModels(ticker);
-        return all.find((x) => x.is_active) || all[0];
+  getActiveModel: async (ticker: string): Promise<ModelVersion | null> => {
+    try {
+      return await request<ModelVersion>(
+        `/models/active?ticker=${encodeURIComponent(ticker)}`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  },
+
+  triggerRetrain: async (ticker: string, force: boolean = false) => {
+    return await request<{ job_id: string; ticker: string; stage: string; retrained: boolean; [key: string]: any }>(
+      "/retrain",
+      {
+        method: "POST",
+        timeoutMs: 120000, // 120s timeout for retrain trigger
+        allowAccepted: true,
+        body: JSON.stringify({ ticker, force }),
       }
     );
   },
 
-  triggerRetrain: async (ticker: string, force: boolean = false) => {
-    const diff = await request<{ job_id: string; retrained: boolean; [key: string]: any }>(
-      "/retrain",
-      {
-        method: "POST",
-        timeoutMs: 120000, // 120s timeout for retrain
-        body: JSON.stringify({ ticker, force }),
-      },
-      () => generateMockRetrainDiff(ticker)
-    );
-    saveRetrainedModel(ticker, diff);
-    return diff;
-  },
-
   getRetrainStatus: (jobId: string) =>
-    request<RetrainStatus>(`/retrain/status/${jobId}`, undefined, () => ({
-      job_id: jobId,
-      ticker: "AAPL",
-      stage: "DONE",
-      progress_fold: 8,
-      total_folds: 8,
-      diff: null,
-      error: null,
-    })),
+    request<RetrainStatus>(`/retrain/status/${jobId}`),
 
   adminSyncCheck: () =>
     request<{ in_sync: boolean; message: string }>(

@@ -1,7 +1,9 @@
 import logging
+import threading
+import time
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlmodel import Session
 from backend.app.db import get_session
 from backend.app.repositories.forecast_repo import forecast_repo
@@ -20,20 +22,36 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_reconcile_lock = threading.Lock()
+_last_reconcile_ts: dict[str, float] = {}
+_RECONCILE_COOLDOWN_SECONDS = 300
+
+
+def _background_reconcile(ticker: Optional[str]) -> None:
+    key = (ticker or "ALL").upper()
+    now = time.time()
+    with _reconcile_lock:
+        last_ts = _last_reconcile_ts.get(key, 0.0)
+        if now - last_ts < _RECONCILE_COOLDOWN_SECONDS:
+            return
+        _last_reconcile_ts[key] = now
+    try:
+        reconciliation_service.resolve_pending_forecasts(ticker=ticker)
+    except Exception as exc:
+        logger.warning(f"Failed to background-resolve pending forecasts in /ledger: {exc}")
+
 
 @router.get("/ledger", response_model=list[ForecastRunDetail])
 def list_ledger_runs(
+    background_tasks: BackgroundTasks,
     ticker: Optional[str] = None,
     status: Optional[str] = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_session),
 ):
-    # Auto-trigger reconciliation first (non-blocking if market data or alignment fails)
-    try:
-        reconciliation_service.resolve_pending_forecasts(ticker=ticker)
-    except Exception as exc:
-        logger.warning(f"Failed to auto-resolve pending forecasts in /ledger: {exc}")
+    # Trigger non-blocking background reconciliation (throttled per ticker)
+    background_tasks.add_task(_background_reconcile, ticker)
 
     runs = forecast_repo.list_runs(
         session, ticker=ticker, status=status, limit=limit, offset=offset

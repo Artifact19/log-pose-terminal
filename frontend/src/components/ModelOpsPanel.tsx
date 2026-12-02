@@ -117,17 +117,23 @@ export const ModelOpsPanel: React.FC<ModelOpsPanelProps> = ({
               </span>
               <span
                 className={`text-xs font-mono font-bold px-2.5 py-0.5 rounded-full border ${
-                  retrainDiff.activated
+                  retrainDiff.retrained === false
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200 shadow-xs"
+                    : retrainDiff.activated
                     ? "bg-emerald-50 text-emerald-800 border-emerald-200 shadow-xs"
                     : "bg-amber-50 text-amber-800 border-amber-200 shadow-xs"
                 }`}
               >
-                {retrainDiff.activated ? "NEW VERSION ACTIVATED" : "CURRENT MODEL RETAINED"}
+                {retrainDiff.retrained === false
+                  ? "MODEL UP TO DATE"
+                  : retrainDiff.activated
+                  ? "NEW VERSION ACTIVATED"
+                  : "CURRENT MODEL RETAINED"}
               </span>
             </div>
 
             <p className="text-xs text-ink-secondary mb-3 font-mono">
-              Result: {retrainDiff.activation_reason || "Evaluated against activation thresholds."}
+              Result: {retrainDiff.reason || retrainDiff.activation_reason || "Evaluated against activation thresholds."}
             </p>
 
             {retrainDiff.old && retrainDiff.new && (
@@ -135,37 +141,52 @@ export const ModelOpsPanel: React.FC<ModelOpsPanelProps> = ({
                 <div className="bg-[#FAF6F0] p-3 rounded-xl border border-beige-200 shadow-xs">
                   <div className="text-[10px] text-ink-muted uppercase">Historical Error (MAE)</div>
                   <div className="font-bold text-ink-primary mt-1">
-                    {retrainDiff.new.walk_forward_mae.toFixed(2)}%
+                    {typeof retrainDiff.new.walk_forward_mae === "number"
+                      ? `${retrainDiff.new.walk_forward_mae.toFixed(2)}%`
+                      : "—"}
                   </div>
                   <div className="text-[10px] text-ink-muted">
-                    Prev: {retrainDiff.old.walk_forward_mae.toFixed(2)}%
+                    Prev:{" "}
+                    {typeof retrainDiff.old.walk_forward_mae === "number"
+                      ? `${retrainDiff.old.walk_forward_mae.toFixed(2)}%`
+                      : "—"}
                   </div>
                 </div>
 
                 <div className="bg-[#FAF6F0] p-3 rounded-xl border border-beige-200 shadow-xs">
                   <div className="text-[10px] text-ink-muted uppercase">Trend Accuracy</div>
                   <div className="font-bold text-ink-primary mt-1">
-                    {(retrainDiff.new.directional_accuracy * 100).toFixed(1)}%
+                    {typeof retrainDiff.new.directional_accuracy === "number"
+                      ? `${(retrainDiff.new.directional_accuracy * 100).toFixed(1)}%`
+                      : "—"}
                   </div>
                   <div className="text-[10px] text-ink-muted">
-                    Prev: {(retrainDiff.old.directional_accuracy * 100).toFixed(1)}%
+                    Prev:{" "}
+                    {typeof retrainDiff.old.directional_accuracy === "number"
+                      ? `${(retrainDiff.old.directional_accuracy * 100).toFixed(1)}%`
+                      : "—"}
                   </div>
                 </div>
 
                 <div className="bg-[#FAF6F0] p-3 rounded-xl border border-beige-200 shadow-xs">
                   <div className="text-[10px] text-ink-muted uppercase">Inside 80% Range</div>
                   <div className="font-bold text-ink-primary mt-1">
-                    {(retrainDiff.new.empirical_coverage_80 * 100).toFixed(1)}%
+                    {typeof retrainDiff.new.empirical_coverage_80 === "number"
+                      ? `${(retrainDiff.new.empirical_coverage_80 * 100).toFixed(1)}%`
+                      : "—"}
                   </div>
                   <div className="text-[10px] text-ink-muted">
-                    Prev: {(retrainDiff.old.empirical_coverage_80 * 100).toFixed(1)}%
+                    Prev:{" "}
+                    {typeof retrainDiff.old.empirical_coverage_80 === "number"
+                      ? `${(retrainDiff.old.empirical_coverage_80 * 100).toFixed(1)}%`
+                      : "—"}
                   </div>
                 </div>
 
                 <div className="bg-[#FAF6F0] p-3 rounded-xl border border-beige-200 shadow-xs">
                   <div className="text-[10px] text-ink-muted uppercase">Version Identifier</div>
                   <div className="font-bold text-terracotta-600 mt-1 truncate">
-                    {retrainDiff.new_version_tag}
+                    {retrainDiff.new_version_tag || "—"}
                   </div>
                   <div className="text-[10px] text-ink-muted">Saved Immutably</div>
                 </div>

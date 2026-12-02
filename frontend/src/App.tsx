@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, wakeUpServer, subscribeBackendState, getBackendState } from "./api/client";
+import { api, ApiError, wakeUpServer, subscribeBackendState, getBackendState } from "./api/client";
 import { RefreshCw, AlertTriangle } from "lucide-react";
 import { Header } from "./components/Header";
 import { TickerBar } from "./components/TickerBar";
@@ -37,12 +37,17 @@ function TerminalApp() {
   const [forecastGeneratedInSession, setForecastGeneratedInSession] = useState(false);
   const [backendState, setBackendState] = useState(getBackendState());
   const { shouldLaunchTour, resetTourLaunch, isAdmin } = useAuth();
+  const qc = useQueryClient();
 
   useEffect(() => {
-    wakeUpServer();
     const unsub = subscribeBackendState(setBackendState);
+    wakeUpServer().then((ok) => {
+      if (ok) {
+        qc.invalidateQueries();
+      }
+    });
     return unsub;
-  }, []);
+  }, [qc]);
 
   // Show tour ONLY when someone signs up for the first time
   useEffect(() => {
@@ -55,8 +60,6 @@ function TerminalApp() {
   const handleCloseTour = () => {
     setIsTourOpen(false);
   };
-
-  const qc = useQueryClient();
 
   // Queries
   const { data: health } = useQuery({
@@ -147,6 +150,12 @@ function TerminalApp() {
       qc.invalidateQueries({ queryKey: ["ghosts"] });
       qc.invalidateQueries({ queryKey: ["ledgerStats"] });
     },
+    onError: (err: any) => {
+      if (err instanceof ApiError && err.status === 202) {
+        qc.invalidateQueries({ queryKey: ["activeModel"] });
+        qc.invalidateQueries({ queryKey: ["allModels"] });
+      }
+    },
   });
 
   // Reconcile Mutation
@@ -164,7 +173,52 @@ function TerminalApp() {
   const [retrainDiff, setRetrainDiff] = useState<any>(null);
 
   const retrainMutation = useMutation({
-    mutationFn: (force: boolean) => api.triggerRetrain(currentTicker || "AAPL", force),
+    mutationFn: async (force: boolean) => {
+      const t = currentTicker || "AAPL";
+      const res = await api.triggerRetrain(t, force);
+      if (res.stage === "DONE") {
+        return res;
+      }
+
+      const jobId = res.job_id;
+      let consecutiveErrors = 0;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        try {
+          const status = await api.getRetrainStatus(jobId);
+          consecutiveErrors = 0;
+          if (status.stage === "TRAINING_WALKFORWARD" && status.progress_fold !== undefined) {
+            setRetrainStage(
+              `TRAINING_WALKFORWARD (Fold ${status.progress_fold}/${status.total_folds || 8})`
+            );
+          } else {
+            setRetrainStage(status.stage || "PROCESSING");
+          }
+
+          if (status.stage === "DONE") {
+            return (
+              status.diff || {
+                retrained: true,
+                activated: true,
+                activation_reason: "Model training completed.",
+              }
+            );
+          }
+          if (status.stage === "FAILED") {
+            throw new Error(status.error || "Model training failed on server.");
+          }
+        } catch (err: any) {
+          if (err?.message?.includes("failed on server") || (err instanceof ApiError && err.status === 404)) {
+            throw err;
+          }
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 5) {
+            throw err;
+          }
+        }
+      }
+      throw new Error("Model training timed out while polling status.");
+    },
     onMutate: () => {
       setRetrainStage("FETCHING_DATA");
       setRetrainDiff(null);
@@ -258,8 +312,21 @@ function TerminalApp() {
             ) : (
               <div>
                 {forecastMutation.isError && (
-                  <div className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs font-mono">
-                    Error running forecast: {forecastMutation.error?.message}
+                  <div
+                    className={`mb-6 p-4 rounded-2xl border text-xs font-mono flex items-center gap-2 ${
+                      (forecastMutation.error as any)?.status === 202
+                        ? "bg-amber-50 border-amber-200 text-amber-900"
+                        : "bg-red-50 border-red-200 text-red-800"
+                    }`}
+                  >
+                    {(forecastMutation.error as any)?.status === 202 ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
+                        <span>{forecastMutation.error?.message}</span>
+                      </>
+                    ) : (
+                      <span>Error running forecast: {forecastMutation.error?.message}</span>
+                    )}
                   </div>
                 )}
 

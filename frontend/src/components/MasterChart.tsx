@@ -24,19 +24,29 @@ export const MasterChart: React.FC<MasterChartProps> = ({
   // Prepare History data (last 120 bars)
   const displayBars = [...historyBars.slice(-120)];
 
-  // Explicitly bridge the last historical bar to the forecast anchor date & price
-  // to ensure mathematical and visual continuity with 0 gap
-  if (displayBars.length > 0 && run) {
+  // Only bridge forward when the forecast anchor is at or after the latest historical bar.
+  // For past/resolved forecasts (anchor_date < latest bar), keep historical bars untouched in chronological order.
+  if (displayBars.length > 0 && run && run.anchor_date) {
     const lastIdx = displayBars.length - 1;
+    const lastBar = displayBars[lastIdx];
     const anchorPrice = run.anchor_close_price;
-    const currentOpen = displayBars[lastIdx].open;
-    displayBars[lastIdx] = {
-      ...displayBars[lastIdx],
-      date: run.anchor_date,
-      close: anchorPrice,
-      high: Math.max(displayBars[lastIdx].high, anchorPrice, currentOpen),
-      low: Math.min(displayBars[lastIdx].low, anchorPrice, currentOpen),
-    };
+    if (lastBar.date === run.anchor_date) {
+      displayBars[lastIdx] = {
+        ...lastBar,
+        close: anchorPrice,
+        high: Math.max(lastBar.high, anchorPrice, lastBar.open),
+        low: Math.min(lastBar.low, anchorPrice, lastBar.open),
+      };
+    } else if (lastBar.date < run.anchor_date) {
+      displayBars.push({
+        date: run.anchor_date,
+        open: anchorPrice,
+        high: anchorPrice,
+        low: anchorPrice,
+        close: anchorPrice,
+        volume: 0,
+      });
+    }
   }
 
   const histDates = displayBars.map((b) => b.date);
