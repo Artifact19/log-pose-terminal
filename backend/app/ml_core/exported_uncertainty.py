@@ -1,5 +1,5 @@
 """AUTO-GENERATED from 03_uncertainty_and_evaluation.ipynb by scripts/sync_notebooks.py. DO NOT EDIT.
-Source notebook sha256: 487ad2405c5b28c14aabcbe7b00f7fa4d72fd50bacdf8d6981fe6e0b97acf9c7
+Source notebook sha256: 8bea068d3d057709db3016f2597b1fff5b25c31d38423da365f141e9a935ad21
 Edit the notebook, then run: python scripts/sync_notebooks.py
 """
 # ruff: noqa
@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Optional, Any
+import gc
 import numpy as np
 import pandas as pd
 from backend.app.ml_core.contracts import (
@@ -163,6 +164,8 @@ class WalkForwardEvaluator:
             oos_q_hi.append(q_preds[0.90])
             oos_dates.extend([pd.Timestamp(d).date() for d in X_te.index])
             oos_folds.append(np.full(len(X_te), fold))
+            del fold_model
+            gc.collect()
             total_folds_run += 1
             if progress_callback:
                 progress_callback(total_folds_run, actual_splits)

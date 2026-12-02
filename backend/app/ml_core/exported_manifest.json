@@ -1,8 +1,8 @@
 {
   "notebooks": {
     "01_feature_engineering.ipynb": "b4aa86106d3451e6d3f63c8e344c78f6c6da72855268f95e44589f9793ba220d",
-    "02_model_architecture.ipynb": "9d3237ba716b9ec555164dd819726ac049d12594609b3d0ef3ffc79267a3c4a9",
-    "03_uncertainty_and_evaluation.ipynb": "487ad2405c5b28c14aabcbe7b00f7fa4d72fd50bacdf8d6981fe6e0b97acf9c7"
+    "02_model_architecture.ipynb": "d537ccd807b34797542c91c5109a43a6a4156d6efc27b7090c19b7cfb4710683",
+    "03_uncertainty_and_evaluation.ipynb": "8bea068d3d057709db3016f2597b1fff5b25c31d38423da365f141e9a935ad21"
   },
   "modules": {
     "features": {
@@ -14,15 +14,15 @@
     "model": {
       "file": "exported_model.py",
       "source_notebook": "02_model_architecture.ipynb",
-      "notebook_sha": "9d3237ba716b9ec555164dd819726ac049d12594609b3d0ef3ffc79267a3c4a9",
-      "file_sha": "2ac3dc4722bd017a59fca00b9b81b95d14c416fac94161c051bec20b62f5927a"
+      "notebook_sha": "d537ccd807b34797542c91c5109a43a6a4156d6efc27b7090c19b7cfb4710683",
+      "file_sha": "d06a1b38f1f7aad14f7f1f0640a1957a340ef8d610074df8273f0eb6d579441a"
     },
     "uncertainty": {
       "file": "exported_uncertainty.py",
       "source_notebook": "03_uncertainty_and_evaluation.ipynb",
-      "notebook_sha": "487ad2405c5b28c14aabcbe7b00f7fa4d72fd50bacdf8d6981fe6e0b97acf9c7",
-      "file_sha": "b3dc40f044bd0ffe6b0383f46a1c21bf3437b50470f7ee1d75dea1ddf9b66603"
+      "notebook_sha": "8bea068d3d057709db3016f2597b1fff5b25c31d38423da365f141e9a935ad21",
+      "file_sha": "2ccdbfeedec863e5d0a735f7deb32ad41591fa56b15a363d79afff27cd1dc232"
     }
   },
-  "combined_notebook_hash": "e4727518e4428d7b23f9475f53115e59b82e05e015743fc0b7dca007862800bc"
+  "combined_notebook_hash": "c275a23e775c962900af8e96d66c9f6a1c3c40547b9f85bfd05996aeb33c190a"
 }

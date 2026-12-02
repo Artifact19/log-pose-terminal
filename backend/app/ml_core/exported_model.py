@@ -1,5 +1,5 @@
 """AUTO-GENERATED from 02_model_architecture.ipynb by scripts/sync_notebooks.py. DO NOT EDIT.
-Source notebook sha256: 9d3237ba716b9ec555164dd819726ac049d12594609b3d0ef3ffc79267a3c4a9
+Source notebook sha256: d537ccd807b34797542c91c5109a43a6a4156d6efc27b7090c19b7cfb4710683
 Edit the notebook, then run: python scripts/sync_notebooks.py
 """
 # ruff: noqa
@@ -19,9 +19,9 @@ class ForecastModel(BaseForecasterContract):
     def __init__(
         self,
         horizon: int = 5,
-        n_estimators: int = 400,
+        n_estimators: int = 150,
         max_depth: int = 3,
-        learning_rate: float = 0.03,
+        learning_rate: float = 0.06,
         subsample: float = 0.8,
         colsample_bytree: float = 0.8,
         min_child_weight: float = 10.0,

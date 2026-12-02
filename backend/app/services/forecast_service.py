@@ -58,12 +58,17 @@ class ForecastService:
             train_horizon = min(max(h, settings.DEFAULT_HORIZON), settings.MAX_HORIZON)
             try:
                 job_info = retrain_service.trigger_retrain(t, force=True, as_of=as_of, horizon=train_horizon)
-                job_id = job_info.get("job_id", "in-progress")
+                job_id = job_info.get("job_id") or retrain_service.get_active_job_id(t) or "in-progress"
             except RuntimeError:
-                job_id = "in-progress"
+                job_id = retrain_service.get_active_job_id(t) or "in-progress"
             raise HTTPException(
                 status_code=202,
-                detail=f"No active model found for {t}. Automated training job '{job_id}' is running in background. Please wait ~30-60s for training to complete and try again.",
+                detail={
+                    "message": f"No active model found for {t}. Automated {train_horizon}-day model training is running in background.",
+                    "job_id": job_id,
+                    "ticker": t,
+                    "horizon": train_horizon,
+                },
             )
 
         # Ensure artifact is downloaded/cached locally from Supabase Storage
@@ -77,12 +82,17 @@ class ForecastService:
             train_horizon = min(max(h, settings.DEFAULT_HORIZON), settings.MAX_HORIZON)
             try:
                 job_info = retrain_service.trigger_retrain(t, force=True, as_of=as_of, horizon=train_horizon)
-                job_id = job_info.get("job_id", "in-progress")
+                job_id = job_info.get("job_id") or retrain_service.get_active_job_id(t) or "in-progress"
             except RuntimeError:
-                job_id = "in-progress"
+                job_id = retrain_service.get_active_job_id(t) or "in-progress"
             raise HTTPException(
                 status_code=202,
-                detail=f"Model artifact for {t} was cleared after server restart. Automated training job '{job_id}' ({train_horizon}-day horizon) is running in background. Please wait ~45-90s and try again.",
+                detail={
+                    "message": f"Model artifact for {t} was cleared after server restart. Automated {train_horizon}-day training is running in background.",
+                    "job_id": job_id,
+                    "ticker": t,
+                    "horizon": train_horizon,
+                },
             )
 
         b_horizon = 5
@@ -93,12 +103,17 @@ class ForecastService:
                 train_horizon = min(max(h, settings.DEFAULT_HORIZON), settings.MAX_HORIZON)
                 try:
                     job_info = retrain_service.trigger_retrain(t, force=True, as_of=as_of, horizon=train_horizon)
-                    job_id = job_info.get("job_id", "in-progress")
+                    job_id = job_info.get("job_id") or retrain_service.get_active_job_id(t) or "in-progress"
                 except RuntimeError:
-                    job_id = "in-progress"
+                    job_id = retrain_service.get_active_job_id(t) or "in-progress"
                 raise HTTPException(
                     status_code=202,
-                    detail=f"Active model for {t} only supports {b_horizon}-day horizon. A {h}-day model is currently training in background (job: '{job_id}'). Please wait ~30-60s and try again.",
+                    detail={
+                        "message": f"Active model for {t} only supports {b_horizon}-day horizon. Training {h}-day model in background.",
+                        "job_id": job_id,
+                        "ticker": t,
+                        "horizon": train_horizon,
+                    },
                 )
         except HTTPException:
             raise

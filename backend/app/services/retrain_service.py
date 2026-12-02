@@ -24,6 +24,7 @@ logger = logging.getLogger("retrain_service")
 
 _jobs_lock = threading.Lock()
 _ticker_locks: dict[str, threading.Lock] = {}
+_active_job_ids: dict[str, str] = {}
 
 
 def get_job_status(job_id: str) -> Optional[dict[str, Any]]:
@@ -43,6 +44,10 @@ def get_job_status(job_id: str) -> Optional[dict[str, Any]]:
 
 
 class RetrainService:
+    def get_active_job_id(self, ticker: str) -> Optional[str]:
+        with _jobs_lock:
+            return _active_job_ids.get(ticker.upper())
+
     def trigger_retrain(
         self,
         ticker: str,
@@ -84,14 +89,19 @@ class RetrainService:
                 }
 
         # Initialize job in database
+        total_folds = 5 if h > 5 else 8
+        with _jobs_lock:
+            _active_job_ids[t] = job_id
         with Session(engine) as session:
-            retrain_repo.create_job(session, job_id=job_id, ticker=t, total_folds=8)
+            retrain_repo.create_job(session, job_id=job_id, ticker=t, total_folds=total_folds)
 
         if sync:
             try:
                 diff = self._execute_retrain(job_id, t, h, force, as_of)
                 return diff
             finally:
+                with _jobs_lock:
+                    _active_job_ids.pop(t, None)
                 ticker_lock.release()
         else:
             # Run in background daemon thread
@@ -125,6 +135,8 @@ class RetrainService:
             with Session(engine) as session:
                 retrain_repo.update_job(session, job_id=job_id, stage="FAILED", error=str(e))
         finally:
+            with _jobs_lock:
+                _active_job_ids.pop(ticker.upper(), None)
             ticker_lock.release()
 
     def _check_need_to_retrain(
@@ -179,13 +191,14 @@ class RetrainService:
             ticker, start=start_date, end=end_date, auto_adjust=True
         )
 
+        total_folds = 5 if horizon > 5 else 8
         with Session(engine) as session:
             retrain_repo.update_job(
                 session,
                 job_id=job_id,
                 stage="TRAINING_WALKFORWARD",
                 progress_fold=0,
-                total_folds=8,
+                total_folds=total_folds,
             )
 
         def fold_callback(current_fold: int, total_folds: int):

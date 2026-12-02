@@ -168,11 +168,15 @@ async function request<T>(
       if (options?.allowAccepted) {
         return (await res.json()) as T;
       }
-      let msg = "Model is currently training in the background. Please try again in ~30-60s.";
+      let msg = "Model is currently training in the background. Please wait for training to complete.";
       let body: any = null;
       try {
         body = await res.json();
-        if (body?.detail) msg = body.detail;
+        if (typeof body?.detail === "string") {
+          msg = body.detail;
+        } else if (body?.detail?.message) {
+          msg = body.detail.message;
+        }
       } catch {}
       throw new ApiError(msg, 202, body);
     }

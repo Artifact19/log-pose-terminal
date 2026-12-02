@@ -37,6 +37,15 @@ function TerminalApp() {
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [forecastGeneratedInSession, setForecastGeneratedInSession] = useState(false);
   const [backendState, setBackendState] = useState(getBackendState());
+  const [trainingProgress, setTrainingProgress] = useState<{
+    jobId: string;
+    ticker: string;
+    horizon: number;
+    stage: string;
+    progressFold: number;
+    totalFolds: number;
+    message: string;
+  } | null>(null);
   const { shouldLaunchTour, resetTourLaunch, isAdmin } = useAuth();
   const qc = useQueryClient();
 
@@ -128,14 +137,86 @@ function TerminalApp() {
       ? (Array.isArray(ledgerRuns) ? ledgerRuns.find((r) => r && r.ticker === currentTicker) : null) || null
       : null;
 
-  // Run Forecast Mutation
+  // Run Forecast Mutation (with automatic live-progress polling when 202 background training starts)
   const forecastMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const t = currentTicker || "AAPL";
       const sentimentScore = sentimentData?.score;
-      return api.createForecast(t, horizon, undefined, true, sentimentScore);
+      try {
+        return await api.createForecast(t, horizon, undefined, true, sentimentScore);
+      } catch (err: any) {
+        if (err instanceof ApiError && err.status === 202) {
+          const jobId = err.body?.detail?.job_id;
+          const trainHorizon = err.body?.detail?.horizon || horizon;
+          const defaultFolds = trainHorizon > 5 ? 5 : 8;
+
+          if (jobId && jobId !== "in-progress") {
+            setTrainingProgress({
+              jobId,
+              ticker: t,
+              horizon: trainHorizon,
+              stage: "FETCHING_DATA",
+              progressFold: 0,
+              totalFolds: defaultFolds,
+              message: err.message,
+            });
+
+            try {
+              let consecutiveErrors = 0;
+              for (let attempt = 0; attempt < 150; attempt++) {
+                await new Promise((resolve) => setTimeout(resolve, 2500));
+                try {
+                  const status = await api.getRetrainStatus(jobId);
+                  consecutiveErrors = 0;
+                  setTrainingProgress({
+                    jobId,
+                    ticker: status.ticker || t,
+                    horizon: trainHorizon,
+                    stage: status.stage || "PROCESSING",
+                    progressFold: status.progress_fold ?? 0,
+                    totalFolds: status.total_folds || defaultFolds,
+                    message: err.message,
+                  });
+
+                  if (status.stage === "DONE") {
+                    setTrainingProgress((prev) =>
+                      prev ? { ...prev, stage: "GENERATING_FORECAST" } : prev
+                    );
+                    qc.invalidateQueries({ queryKey: ["activeModel"] });
+                    qc.invalidateQueries({ queryKey: ["allModels"] });
+                    return await api.createForecast(t, horizon, undefined, true, sentimentScore);
+                  }
+
+                  if (status.stage === "FAILED") {
+                    throw new Error(status.error || "Background model training failed on server.");
+                  }
+                } catch (pollErr: any) {
+                  if (
+                    pollErr?.message?.includes("training failed") ||
+                    (pollErr instanceof ApiError && pollErr.status === 404)
+                  ) {
+                    throw pollErr;
+                  }
+                  consecutiveErrors += 1;
+                  if (consecutiveErrors >= 6) {
+                    throw pollErr;
+                  }
+                }
+              }
+              throw new Error("Background training is still running. Please retry in a moment.");
+            } finally {
+              setTrainingProgress(null);
+            }
+          }
+        }
+        throw err;
+      }
+    },
+    onMutate: () => {
+      setTrainingProgress(null);
     },
     onSuccess: (newRun) => {
+      setTrainingProgress(null);
       setCurrentTicker(newRun.ticker);
       setSelectedRun(newRun);
       setForecastGeneratedInSession(true);
@@ -152,6 +233,7 @@ function TerminalApp() {
       qc.invalidateQueries({ queryKey: ["ledgerStats"] });
     },
     onError: (err: any) => {
+      setTrainingProgress(null);
       if (err instanceof ApiError && err.status === 202) {
         qc.invalidateQueries({ queryKey: ["activeModel"] });
         qc.invalidateQueries({ queryKey: ["allModels"] });
@@ -299,7 +381,52 @@ function TerminalApp() {
           isStale={barsData?.is_stale}
         />
 
-        {forecastMutation.isError && (
+        {trainingProgress && (() => {
+          const pct =
+            trainingProgress.stage === "GENERATING_FORECAST"
+              ? 95
+              : trainingProgress.stage === "ACTIVATING"
+              ? 88
+              : trainingProgress.stage === "TRAINING_WALKFORWARD"
+              ? 15 + Math.round((trainingProgress.progressFold / Math.max(1, trainingProgress.totalFolds)) * 65)
+              : 10;
+
+          const stageLabel =
+            trainingProgress.stage === "GENERATING_FORECAST"
+              ? "Generating forecast & calibrating uncertainty bands..."
+              : trainingProgress.stage === "ACTIVATING"
+              ? "Saving model artifact & activating..."
+              : trainingProgress.stage === "TRAINING_WALKFORWARD"
+              ? `Walk-Forward Validation — Fold ${trainingProgress.progressFold} of ${trainingProgress.totalFolds}`
+              : "Fetching historical market data...";
+
+          return (
+            <div className="mb-6 p-4 rounded-2xl bg-amber-50/90 border border-amber-200 text-amber-950 font-mono shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold mb-2">
+                <div className="flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
+                  <span>
+                    Training {trainingProgress.horizon}-Day Model for {trainingProgress.ticker}: {stageLabel}
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-amber-200/70 text-amber-900 text-[11px] font-bold">
+                  {pct}%
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-amber-200/60 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-terracotta-500 to-amber-500 transition-all duration-500"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-amber-800 mt-1.5">
+                Your forecast will generate automatically as soon as training finishes.
+              </p>
+            </div>
+          );
+        })()}
+
+        {forecastMutation.isError && !trainingProgress && (
           <div
             className={`mb-6 p-4 rounded-2xl border text-xs font-mono flex items-center gap-2 ${
               (forecastMutation.error as any)?.status === 202

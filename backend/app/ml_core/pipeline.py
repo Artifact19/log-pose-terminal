@@ -3,6 +3,7 @@ No ML math lives here; all methodology resides in exported_* modules.
 """
 from __future__ import annotations
 
+import gc
 import importlib
 import json
 import logging
@@ -100,10 +101,13 @@ def train(
 
     # Walk-forward evaluation and conformal calibration
     base_model = m.model_mod.ForecastModel(horizon=horizon)
-    evaluator = m.uncertainty_mod.WalkForwardEvaluator(embargo=horizon, purge=horizon)
+    n_splits = 5 if horizon > 5 else 8
+    evaluator = m.uncertainty_mod.WalkForwardEvaluator(n_splits=n_splits, embargo=horizon, purge=horizon)
     oos_results, eval_summary, calibrator = evaluator.run(
         base_model, frame.X, frame.Y, progress_callback=progress_callback
     )
+
+    gc.collect()
 
     # Fit final model on all labeled data
     final_model = m.model_mod.ForecastModel(horizon=horizon)
@@ -130,6 +134,8 @@ def train(
         "trained_at": datetime.utcnow().isoformat(),
     }
     joblib.dump(artifact_bundle, bundle_path)
+    del artifact_bundle, final_model, base_model, oos_results
+    gc.collect()
 
     return TrainResult(
         version_tag=version_tag,
