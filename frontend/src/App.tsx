@@ -7,6 +7,7 @@ import { TickerBar } from "./components/TickerBar";
 import { TickerSelectionHub } from "./components/TickerSelectionHub";
 import { MasterChart } from "./components/MasterChart";
 import { ConfidencePanel } from "./components/ConfidencePanel";
+import { InvestmentSimulator } from "./components/InvestmentSimulator";
 import { ForecastTable } from "./components/ForecastTable";
 import { SentimentPulsePanel } from "./components/SentimentPulsePanel";
 import { LedgerTable } from "./components/LedgerTable";
@@ -288,6 +289,7 @@ function TerminalApp() {
             if (!currentTicker) {
               setCurrentTicker("AAPL");
             }
+            setActiveTab("terminal");
             forecastMutation.mutate();
           }}
           isLoading={forecastMutation.isPending}
@@ -296,6 +298,25 @@ function TerminalApp() {
           lastBarDate={barsData?.last_bar_date}
           isStale={barsData?.is_stale}
         />
+
+        {forecastMutation.isError && (
+          <div
+            className={`mb-6 p-4 rounded-2xl border text-xs font-mono flex items-center gap-2 ${
+              (forecastMutation.error as any)?.status === 202
+                ? "bg-amber-50 border-amber-200 text-amber-900"
+                : "bg-red-50 border-red-200 text-red-800"
+            }`}
+          >
+            {(forecastMutation.error as any)?.status === 202 ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
+                <span>{forecastMutation.error?.message}</span>
+              </>
+            ) : (
+              <span>Error running forecast: {forecastMutation.error?.message}</span>
+            )}
+          </div>
+        )}
 
         {/* Tab 1: Terminal View */}
         {activeTab === "terminal" && (
@@ -311,25 +332,6 @@ function TerminalApp() {
               />
             ) : (
               <div>
-                {forecastMutation.isError && (
-                  <div
-                    className={`mb-6 p-4 rounded-2xl border text-xs font-mono flex items-center gap-2 ${
-                      (forecastMutation.error as any)?.status === 202
-                        ? "bg-amber-50 border-amber-200 text-amber-900"
-                        : "bg-red-50 border-red-200 text-red-800"
-                    }`}
-                  >
-                    {(forecastMutation.error as any)?.status === 202 ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
-                        <span>{forecastMutation.error?.message}</span>
-                      </>
-                    ) : (
-                      <span>Error running forecast: {forecastMutation.error?.message}</span>
-                    )}
-                  </div>
-                )}
-
                 {activeRun ? (
                   <>
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -349,6 +351,9 @@ function TerminalApp() {
                         <ConfidencePanel run={activeRun} />
                       </div>
                     </div>
+
+                    {/* Hypothetical Investment Scenario Simulator */}
+                    <InvestmentSimulator run={activeRun} />
 
                     {/* Step Projection Table */}
                     <ForecastTable points={activeRun.points} ticker={activeRun.ticker} />
