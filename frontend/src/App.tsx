@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, ApiError, wakeUpServer, subscribeBackendState, getBackendState } from "./api/client";
+import { api, ApiError, wakeUpServer, subscribeServerStatus, getServerStatus, type ServerStatus } from "./api/client";
 import { RefreshCw, AlertTriangle } from "lucide-react";
 import { Header } from "./components/Header";
 import { TickerBar } from "./components/TickerBar";
@@ -9,7 +9,6 @@ import { MasterChart } from "./components/MasterChart";
 import { ConfidencePanel } from "./components/ConfidencePanel";
 import { InvestmentSimulator } from "./components/InvestmentSimulator";
 import { ForecastTable } from "./components/ForecastTable";
-import { SentimentPulsePanel } from "./components/SentimentPulsePanel";
 import { LedgerTable } from "./components/LedgerTable";
 import { StatsStrip } from "./components/StatsStrip";
 import { ModelOpsPanel } from "./components/ModelOpsPanel";
@@ -36,7 +35,7 @@ function TerminalApp() {
   const [selectedRun, setSelectedRun] = useState<ForecastRunDetail | null>(null);
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [forecastGeneratedInSession, setForecastGeneratedInSession] = useState(false);
-  const [backendState, setBackendState] = useState(getBackendState());
+  const [serverStatus, setServerStatus] = useState<ServerStatus>(getServerStatus());
   const [trainingProgress, setTrainingProgress] = useState<{
     jobId: string;
     ticker: string;
@@ -49,15 +48,22 @@ function TerminalApp() {
   const { shouldLaunchTour, resetTourLaunch, isAdmin } = useAuth();
   const qc = useQueryClient();
 
-  useEffect(() => {
-    const unsub = subscribeBackendState(setBackendState);
-    wakeUpServer().then((ok) => {
-      if (ok) {
+  const handleRetryConnection = useCallback(() => {
+    wakeUpServer().then((healthData) => {
+      if (healthData) {
+        qc.setQueryData(["health"], healthData);
         qc.invalidateQueries();
+      } else {
+        qc.setQueryData(["health"], undefined);
       }
     });
-    return unsub;
   }, [qc]);
+
+  useEffect(() => {
+    const unsub = subscribeServerStatus(setServerStatus);
+    handleRetryConnection();
+    return unsub;
+  }, [handleRetryConnection]);
 
   // Show tour ONLY when someone signs up for the first time
   useEffect(() => {
@@ -72,16 +78,20 @@ function TerminalApp() {
   };
 
   // Queries
-  const { data: health } = useQuery({
+  const { data: health, isError: healthError } = useQuery({
     queryKey: ["health"],
     queryFn: api.getHealth,
-    staleTime: 60000,
+    enabled: serverStatus !== "starting",
+    retry: false,
+    refetchInterval: 15000,
+    staleTime: 10000,
   });
 
-  const { data: barsData, isLoading: barsLoading } = useQuery({
+  const { data: barsData } = useQuery({
     queryKey: ["bars", currentTicker],
     queryFn: () => (currentTicker ? api.getMarketBars(currentTicker, 250) : Promise.resolve(null)),
     enabled: !!currentTicker,
+    retry: false,
     staleTime: 30000,
   });
 
@@ -89,18 +99,21 @@ function TerminalApp() {
     queryKey: ["ghosts", currentTicker, ghostCount],
     queryFn: () => (currentTicker ? api.getGhostRuns(currentTicker, ghostCount) : Promise.resolve([])),
     enabled: !!currentTicker,
+    retry: false,
     staleTime: 30000,
   });
 
-  const { data: ledgerRuns = [], refetch: refetchLedger } = useQuery({
+  const { data: ledgerRuns = [] } = useQuery({
     queryKey: ["ledger", currentTicker || "ALL"],
     queryFn: () => api.getLedgerRuns(currentTicker || undefined, undefined, 50),
+    retry: false,
     staleTime: 10000,
   });
 
   const { data: ledgerStats } = useQuery({
     queryKey: ["ledgerStats", currentTicker || "ALL"],
     queryFn: () => api.getLedgerStats(currentTicker || undefined, 30),
+    retry: false,
     staleTime: 15000,
   });
 
@@ -115,18 +128,7 @@ function TerminalApp() {
     queryKey: ["allModels", currentTicker],
     queryFn: () => (currentTicker ? api.getModels(currentTicker) : Promise.resolve([])),
     enabled: !!currentTicker,
-  });
-
-  const {
-    data: sentimentData,
-    isLoading: sentimentLoading,
-    isFetching: sentimentFetching,
-    refetch: refetchSentiment,
-  } = useQuery({
-    queryKey: ["sentiment", currentTicker],
-    queryFn: () => (currentTicker ? api.getSentiment(currentTicker) : Promise.resolve(null)),
-    enabled: !!currentTicker,
-    staleTime: 45000,
+    retry: false,
   });
 
   // Active run: either user selected or latest run for ticker
@@ -141,9 +143,8 @@ function TerminalApp() {
   const forecastMutation = useMutation({
     mutationFn: async () => {
       const t = currentTicker || "AAPL";
-      const sentimentScore = sentimentData?.score;
       try {
-        return await api.createForecast(t, horizon, undefined, true, sentimentScore);
+        return await api.createForecast(t, horizon, undefined, true);
       } catch (err: any) {
         if (err instanceof ApiError && err.status === 202) {
           const jobId = err.body?.detail?.job_id;
@@ -184,7 +185,7 @@ function TerminalApp() {
                     );
                     qc.invalidateQueries({ queryKey: ["activeModel"] });
                     qc.invalidateQueries({ queryKey: ["allModels"] });
-                    return await api.createForecast(t, horizon, undefined, true, sentimentScore);
+                    return await api.createForecast(t, horizon, undefined, true);
                   }
 
                   if (status.stage === "FAILED") {
@@ -332,23 +333,36 @@ function TerminalApp() {
       <Header
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        health={health}
+        health={healthError ? undefined : health}
+        serverStatus={serverStatus}
         onOpenTour={() => setIsTourOpen(true)}
       />
 
-      {/* Cold start waking banner */}
-      {backendState.isWakingUp && (
+      {/* Server Starting Banner */}
+      {serverStatus === "starting" && (
         <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-center text-xs text-amber-900 flex items-center justify-center gap-2 font-mono">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700" />
-          <span>Waking up forecasting server… (Render free tier instance is spinning up, this may take 30–60s)</span>
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
+          <span>The forecasting server is starting up. This can take up to a minute. Please wait…</span>
         </div>
       )}
 
-      {/* Demo mode banner */}
-      {backendState.isDemoMode && !backendState.isWakingUp && (
-        <div className="bg-terracotta-500/10 border-b border-terracotta-500/25 px-4 py-2 text-center text-xs text-terracotta-800 font-mono font-medium flex items-center justify-center gap-2">
-          <AlertTriangle className="w-3.5 h-3.5 text-terracotta-600 shrink-0" />
-          <span>Demo mode: backend unreachable — forecasts are simulated, not from the model</span>
+      {/* Server Unreachable / Offline Banner */}
+      {serverStatus === "offline" && (
+        <div className="bg-red-50 border-b border-red-200 px-4 py-2.5 text-center text-xs text-red-900 font-mono font-medium flex flex-wrap items-center justify-center gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+            <span>
+              The forecasting server is starting up. This can take up to a minute. Please try again.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetryConnection}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white hover:bg-red-100 text-red-800 border border-red-300 text-[11px] font-bold transition-colors cursor-pointer shadow-2xs"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -484,16 +498,6 @@ function TerminalApp() {
 
                     {/* Step Projection Table */}
                     <ForecastTable points={activeRun.points} ticker={activeRun.ticker} />
-
-                    {/* Market Pulse & NLP Sentiment Stream */}
-                    <SentimentPulsePanel
-                      sentiment={sentimentData || null}
-                      isLoading={sentimentLoading}
-                      isFetching={sentimentFetching}
-                      onRefresh={() => refetchSentiment()}
-                      ticker={currentTicker || "AAPL"}
-                      directionalAccuracy={activeModel?.directional_accuracy}
-                    />
                   </>
                 ) : (
                   <div className="space-y-6">
@@ -518,16 +522,6 @@ function TerminalApp() {
                         {forecastMutation.isPending ? "Generating..." : `Generate ${horizon}-Day Forecast`}
                       </button>
                     </div>
-
-                    {/* Show sentiment pulse even before first forecast generation */}
-                    <SentimentPulsePanel
-                      sentiment={sentimentData || null}
-                      isLoading={sentimentLoading}
-                      isFetching={sentimentFetching}
-                      onRefresh={() => refetchSentiment()}
-                      ticker={currentTicker || "AAPL"}
-                      directionalAccuracy={activeModel?.directional_accuracy}
-                    />
                   </div>
                 )}
               </div>
