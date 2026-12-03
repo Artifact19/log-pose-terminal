@@ -6,22 +6,8 @@ import type {
   MarketBarsResponse,
   ModelVersion,
   RetrainStatus,
-  SentimentResponse,
 } from "../types";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
-import {
-  generateMockBars,
-  generateMockForecast,
-  generateMockActiveModel,
-  generateMockRetrainDiff,
-  generateMockHealth,
-  generateMockSentiment,
-} from "../lib/mockEngine";
-
-import {
-  saveRetrainedModel,
-  getStoredModels,
-} from "../lib/modelPersistence";
 
 const getApiBase = (): string => {
   let base = (import.meta.env.VITE_API_BASE_URL || "").trim();
@@ -45,60 +31,61 @@ const getApiBase = (): string => {
 
 export const API_BASE = getApiBase();
 
-export interface BackendState {
-  isWakingUp: boolean;
-  isDemoMode: boolean;
-}
+export type ServerStatus = "starting" | "online" | "offline";
 
-type BackendStateListener = (state: BackendState) => void;
-const backendListeners = new Set<BackendStateListener>();
+type ServerStatusListener = (status: ServerStatus) => void;
+const statusListeners = new Set<ServerStatusListener>();
 
-let _isWakingUp = false;
-let _isDemoMode = false;
+let _serverStatus: ServerStatus = "starting";
 
-function setBackendState(waking: boolean, demo: boolean) {
-  if (_isWakingUp !== waking || _isDemoMode !== demo) {
-    _isWakingUp = waking;
-    _isDemoMode = demo;
-    backendListeners.forEach((fn) => fn({ isWakingUp: _isWakingUp, isDemoMode: _isDemoMode }));
+function setServerStatus(next: ServerStatus) {
+  if (_serverStatus !== next) {
+    _serverStatus = next;
+    statusListeners.forEach((fn) => fn(_serverStatus));
   }
 }
 
-export function subscribeBackendState(listener: BackendStateListener) {
-  backendListeners.add(listener);
-  listener({ isWakingUp: _isWakingUp, isDemoMode: _isDemoMode });
+export function subscribeServerStatus(listener: ServerStatusListener) {
+  statusListeners.add(listener);
+  listener(_serverStatus);
   return () => {
-    backendListeners.delete(listener);
+    statusListeners.delete(listener);
   };
 }
 
-export function getBackendState(): BackendState {
-  return { isWakingUp: _isWakingUp, isDemoMode: _isDemoMode };
+export function getServerStatus(): ServerStatus {
+  return _serverStatus;
 }
 
-export async function wakeUpServer(): Promise<boolean> {
-  setBackendState(true, _isDemoMode);
+export async function wakeUpServer(): Promise<HealthResponse | null> {
+  setServerStatus("starting");
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60000); // 60s for Render free cold start
 
   try {
     const res = await fetch(`${API_BASE}/health`, { signal: controller.signal });
     clearTimeout(timeoutId);
-    if (res.ok) {
-      setBackendState(false, false);
-      return true;
+    const contentType = res.headers.get("content-type") || "";
+    if (res.ok && contentType.includes("application/json")) {
+      const data = (await res.json()) as HealthResponse;
+      if (data?.status === "ok") {
+        setServerStatus("online");
+        return data;
+      }
     }
   } catch {
     clearTimeout(timeoutId);
   }
-  setBackendState(false, true);
-  return false;
+  setServerStatus("offline");
+  return null;
 }
 
 async function getAuthHeader(): Promise<Record<string, string>> {
   if (isSupabaseConfigured && supabase) {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       if (session?.access_token) {
         return { Authorization: `Bearer ${session.access_token}` };
       }
@@ -124,15 +111,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
-  endpoint: string,
-  options?: RequestOptions,
-  fallbackGenerator?: () => T
-): Promise<T> {
+async function request<T>(endpoint: string, options?: RequestOptions): Promise<T> {
   const url = `${API_BASE}${endpoint}`;
   const authHeaders = await getAuthHeader();
 
-  const timeoutMs = options?.timeoutMs ?? 25000; // 25s default for light GETs
+  const timeoutMs = options?.timeoutMs ?? 25000;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -153,18 +136,14 @@ async function request<T>(
 
     // Detect if Vercel SPA router redirected API request to index.html or returned 405
     if (res.status === 405 || contentType.includes("text/html")) {
-      if (fallbackGenerator) {
-        console.warn(`[Log Pose] Backend unreachable at ${url} (${res.status}). Using local standalone engine.`);
-        if (!_isWakingUp) {
-          setBackendState(false, true);
-        }
-        return fallbackGenerator();
+      if (_serverStatus !== "starting") {
+        setServerStatus("offline");
       }
-      throw new ApiError(`Backend unreachable (${res.status})`, res.status);
+      throw new ApiError("The forecasting server is unreachable.", res.status);
     }
 
     if (res.status === 202) {
-      setBackendState(false, false);
+      setServerStatus("online");
       if (options?.allowAccepted) {
         return (await res.json()) as T;
       }
@@ -186,11 +165,13 @@ async function request<T>(
       try {
         const errJson = await res.json();
         if (errJson.detail) {
-          errorDetail = typeof errJson.detail === "string" ? errJson.detail : JSON.stringify(errJson.detail);
+          errorDetail =
+            typeof errJson.detail === "string"
+              ? errJson.detail
+              : JSON.stringify(errJson.detail);
         }
       } catch {}
 
-      // Real HTTP application responses from backend (not connectivity failures)
       if (
         res.status === 400 ||
         res.status === 401 ||
@@ -199,91 +180,72 @@ async function request<T>(
         res.status === 409 ||
         res.status === 422
       ) {
-        setBackendState(false, false);
+        setServerStatus("online");
         throw new ApiError(errorDetail, res.status);
       }
 
-      if (fallbackGenerator) {
-        console.warn(`[Log Pose] API error (${errorDetail}). Using local engine fallback.`);
-        return fallbackGenerator();
+      if ((res.status >= 502 || endpoint === "/health") && _serverStatus !== "starting") {
+        setServerStatus("offline");
       }
       throw new ApiError(errorDetail, res.status);
     }
 
-    setBackendState(false, false);
+    setServerStatus("online");
     return (await res.json()) as T;
   } catch (err: any) {
     clearTimeout(timeoutId);
 
-    // Never swallow real backend HTTP / 202 responses into local mock fallback
     if (err instanceof ApiError) {
       throw err;
     }
 
-    // If aborted or network error, use fallback if available
-    if (fallbackGenerator) {
-      console.warn(`[Log Pose] Network error (${err.message}). Using local engine fallback.`);
-      if (!_isWakingUp) {
-        setBackendState(false, true);
-      }
-      return fallbackGenerator();
+    if (_serverStatus !== "starting") {
+      setServerStatus("offline");
     }
-    throw err;
+    throw new Error(
+      "The forecasting server is starting up. This can take up to a minute. Please try again."
+    );
   }
 }
 
 export const api = {
-  getHealth: () =>
-    request<HealthResponse>("/health", undefined, generateMockHealth),
+  getHealth: async () => {
+    try {
+      const data = await request<HealthResponse>("/health", { timeoutMs: 15000 });
+      if (data?.status === "ok") {
+        setServerStatus("online");
+      } else {
+        setServerStatus("offline");
+      }
+      return data;
+    } catch (err) {
+      setServerStatus("offline");
+      throw err;
+    }
+  },
 
   getMarketBars: (ticker: string, days: number = 250) =>
-    request<MarketBarsResponse>(
-      `/market/${encodeURIComponent(ticker)}/bars?days=${days}`,
-      undefined,
-      () => generateMockBars(ticker, days)
-    ),
+    request<MarketBarsResponse>(`/market/${encodeURIComponent(ticker)}/bars?days=${days}`),
 
   createForecast: async (
     ticker: string,
     horizon: number = 5,
     asOf?: string,
-    forceNew: boolean = false,
-    sentimentScore?: number
+    forceNew: boolean = false
   ) => {
-    // 120s timeout for ML forecasting pipeline (surface 202/errors rather than falling back to unsaved mocks)
-    const run = await request<ForecastRunDetail>(
-      "/forecast",
-      {
-        method: "POST",
-        timeoutMs: 120000,
-        body: JSON.stringify({
-          ticker,
-          horizon,
-          as_of: asOf || undefined,
-          force_new: forceNew || false,
-          sentiment_score: sentimentScore,
-        }),
-      }
-    );
-
-    // Only cache in localStorage for local display; do NOT write mock forecasts to Supabase ledger
-    if (run) {
-      try {
-        localStorage.setItem(`logpose_saved_run_${ticker.toUpperCase()}`, JSON.stringify(run));
-        const all = JSON.parse(localStorage.getItem("logpose_all_saved_runs") || "[]");
-        const filtered = all.filter((r: ForecastRunDetail) => r.id !== run.id);
-        localStorage.setItem("logpose_all_saved_runs", JSON.stringify([run, ...filtered].slice(0, 50)));
-      } catch {}
-    }
-    return run;
+    return request<ForecastRunDetail>("/forecast", {
+      method: "POST",
+      timeoutMs: 120000,
+      body: JSON.stringify({
+        ticker,
+        horizon,
+        as_of: asOf || undefined,
+        force_new: forceNew || false,
+      }),
+    });
   },
 
-  getForecast: (runId: string) =>
-    request<ForecastRunDetail>(
-      `/forecast/${runId}`,
-      undefined,
-      () => generateMockForecast("AAPL", 5)
-    ),
+  getForecast: (runId: string) => request<ForecastRunDetail>(`/forecast/${runId}`),
 
   getLedgerRuns: async (
     ticker?: string,
@@ -297,38 +259,14 @@ export const api = {
     params.append("limit", String(limit));
     params.append("offset", String(offset));
 
-    return request<ForecastRunDetail[]>(
-      `/ledger?${params.toString()}`,
-      undefined,
-      () => {
-        try {
-          const cached = localStorage.getItem("logpose_all_saved_runs");
-          if (cached) {
-            const list: ForecastRunDetail[] = JSON.parse(cached);
-            let filtered = ticker ? list.filter((r) => r.ticker === ticker.toUpperCase()) : list;
-            if (status && status !== "ALL") {
-              filtered = filtered.filter((r) => r.resolution_status === status);
-            }
-            if (filtered.length > 0) return filtered;
-          }
-        } catch {}
-        return [];
-      }
-    );
+    return request<ForecastRunDetail[]>(`/ledger?${params.toString()}`);
   },
 
-  getLedgerRun: (runId: string) =>
-    request<ForecastRunDetail>(
-      `/ledger/${runId}`,
-      undefined,
-      () => generateMockForecast("AAPL", 5)
-    ),
+  getLedgerRun: (runId: string) => request<ForecastRunDetail>(`/ledger/${runId}`),
 
   getGhostRuns: async (ticker: string, n: number = 10) => {
     return request<GhostRun[]>(
-      `/ledger/ghosts?ticker=${encodeURIComponent(ticker)}&n=${n}`,
-      undefined,
-      () => []
+      `/ledger/ghosts?ticker=${encodeURIComponent(ticker)}&n=${n}`
     );
   },
 
@@ -337,38 +275,18 @@ export const api = {
     if (ticker) params.append("ticker", ticker);
     params.append("window", String(windowDays));
 
-    return request<LedgerStats>(
-      `/ledger/stats?${params.toString()}`,
-      undefined,
-      () => ({
-        ticker,
-        window_days: windowDays,
-        resolved_count: 0,
-        mae_pct: 0,
-        directional_accuracy: 0,
-        coverage_80: 0,
-        coverage_95: 0,
-      })
-    );
+    return request<LedgerStats>(`/ledger/stats?${params.toString()}`);
   },
 
   triggerReconcile: async (ticker?: string) => {
-    return request<{ resolved_points: number; affected_runs: number }>(
-      "/reconcile",
-      {
-        method: "POST",
-        body: JSON.stringify({ ticker }),
-      },
-      () => ({ resolved_points: 0, affected_runs: 0 })
-    );
+    return request<{ resolved_points: number; affected_runs: number }>("/reconcile", {
+      method: "POST",
+      body: JSON.stringify({ ticker }),
+    });
   },
 
   getModels: async (ticker: string) => {
-    return request<ModelVersion[]>(
-      `/models?ticker=${encodeURIComponent(ticker)}`,
-      undefined,
-      () => getStoredModels(ticker)
-    );
+    return request<ModelVersion[]>(`/models?ticker=${encodeURIComponent(ticker)}`);
   },
 
   getActiveModel: async (ticker: string): Promise<ModelVersion | null> => {
@@ -385,40 +303,25 @@ export const api = {
   },
 
   triggerRetrain: async (ticker: string, force: boolean = false) => {
-    return await request<{ job_id: string; ticker: string; stage: string; retrained: boolean; [key: string]: any }>(
-      "/retrain",
-      {
-        method: "POST",
-        timeoutMs: 120000, // 120s timeout for retrain trigger
-        allowAccepted: true,
-        body: JSON.stringify({ ticker, force }),
-      }
-    );
+    return await request<{
+      job_id: string;
+      ticker: string;
+      stage: string;
+      retrained: boolean;
+      [key: string]: any;
+    }>("/retrain", {
+      method: "POST",
+      timeoutMs: 120000,
+      allowAccepted: true,
+      body: JSON.stringify({ ticker, force }),
+    });
   },
 
   getRetrainStatus: (jobId: string) =>
     request<RetrainStatus>(`/retrain/status/${jobId}`),
 
   adminSyncCheck: () =>
-    request<{ in_sync: boolean; message: string }>(
-      "/admin/sync-check",
-      { method: "POST" },
-      () => ({ in_sync: true, message: "Methodology verified in sync." })
-    ),
-
-  // Sentiment routing: always calls the Vercel serverless function at relative path /api/sentiment?ticker=...
-  getSentiment: async (ticker: string): Promise<SentimentResponse> => {
-    try {
-      const res = await fetch(`/api/sentiment?ticker=${encodeURIComponent(ticker)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && Array.isArray(data.articles) && data.articles.length > 0) {
-          return data;
-        }
-      }
-    } catch (e) {
-      console.warn("[Log Pose] Error fetching sentiment from Vercel function, falling back to mock:", e);
-    }
-    return generateMockSentiment(ticker);
-  },
+    request<{ in_sync: boolean; message: string }>("/admin/sync-check", {
+      method: "POST",
+    }),
 };

@@ -39,8 +39,8 @@ flowchart TD
     subgraph Client["5. Terminal Client (Vercel / React + Vite + Plotly)"]
         UI["Tactile Quant Terminal"]
         CHART["MasterChart: Price + Conformal Cones + Historical Traces"]
+        SIM["Investment Scenario Simulator"]
         SCORE["Live Scorecard & Audit Ledger"]
-        PULSE["Market Pulse & NLP Sentiment"]
         OPS["Model Lineage & Async Retrain Lifecycle"]
     end
 
@@ -61,7 +61,7 @@ flowchart TD
 3. **Direct Multi-Horizon Forecasting:**
    Rather than compounding prediction errors through autoregressive single-step rollouts, the system fits independent direct estimators for each target trading horizon: $h \in \{1, \dots, H\}$ (where $H$ is up to 20 trading days, default 5). Training only the requested horizon bounds resource usage.
 4. **Distribution-Free Uncertainty Quantification (CQR):**
-   Point forecasts are paired with adaptive split conformal prediction intervals (`PICP_80` and `PICP_95`). The 80% interval uses Conformalized Quantile Regression (CQR), while the 95% interval uses calibrated absolute residuals. Intervals adapt dynamically to prevailing market volatility and historical residual distributions without parametric Gaussian assumptions.
+   Point forecasts are paired with split conformal prediction intervals (`PICP_80` and `PICP_95`). The 80% interval uses Conformalized Quantile Regression (CQR), while the 95% interval uses calibrated absolute residuals. Intervals reflect prevailing market volatility and historical residual distributions without parametric Gaussian assumptions.
 5. **Immutable Forward-Testing Ledger:**
    Every published prediction is permanently recorded with an anchor timestamp, model version identifier, and point-in-time close price prior to target market sessions. A reconciliation service settles forecasts against realized exchange closes, computing realized MAE, directional accuracy, and interval coverage.
 
@@ -102,7 +102,7 @@ For each forward step $h \in \{1, \dots, H\}$, point predictions minimize RMSE w
 
 $$\mathcal{L}_q(y, \hat{y}_q) = \max\left( q(y - \hat{y}_q), (q - 1)(y - \hat{y}_q) \right)$$
 
-Gradient-boosted decision trees (XGBoost) train direct models per horizon. Quantile monotonicity is strictly enforced post-inference:
+Gradient-boosted decision trees (XGBoost, default `n_estimators=150`, `max_depth=3`, `learning_rate=0.06`) train 1 point regressor + 3 quantile regressors per horizon. Quantile monotonicity is strictly enforced post-inference:
 $$\hat{y}_{0.10} \le \hat{y}_{0.50} \le \hat{y}_{0.90}$$
 
 ### 2.3 Uncertainty Quantification & Split Conformal Prediction (CQR)
@@ -115,14 +115,17 @@ To guarantee marginal empirical coverage without assuming Gaussian residuals:
 2. **95% Prediction Interval:** Built from calibrated absolute point residuals:
    $$\hat{C}_{95}(X_{t+h}) = \left[ \hat{y}(X_{t+h}) - Q_{0.95}(|y - \hat{y}|), \; \hat{y}(X_{t+h}) + Q_{0.95}(|y - \hat{y}|) \right]$$
    Nesting is strictly enforced: $\hat{C}_{80} \subseteq \hat{C}_{95}$.
-3. **Adaptive Conformal Inference (ACI):** When $\ge 20$ live resolved forecasts exist in the ledger, the live empirical 80% coverage feeds into an online feedback loop to adaptively tilt conformal quantile boundaries.
+3. **Live Ledger Confidence Blending:** `ConformalCalibrator.update_online()` in `exported_uncertainty.py` is never called in production, so live outcomes do not alter the conformal quantile boundaries. Instead, when 20 or more resolved forecast points exist in the ledger over the last 30 days, the live empirical 80% coverage blends into the confidence score's calibration component using a fixed weighted average: **70% walk-forward backtest coverage and 30% live ledger coverage**.
 
 ### 2.4 Honest Walk-Forward Validation & Baselines
 
-Walk-forward validation uses expanding splits with purging:
-- **Purging:** Training observations whose label window overlaps with test observations are excluded (`train_end + purge <= test_start`).
-- **Embargo:** The `embargo` parameter is kept for API compatibility, but is unused in expanding walk-forward splits because folds strictly train on historical data and test on subsequent out-of-sample data.
-- **Holdout Conformal Evaluation:** The conformal calibrator is fit on earlier validation folds (e.g., folds 1–6), and true empirical PICP/MPIW coverage metrics are evaluated strictly on unseen holdout folds (folds 7–8).
+Walk-forward validation (`WalkForwardEvaluator` in `exported_uncertainty.py`, configured in `pipeline.py`) uses expanding splits with purging:
+- **Folds:** **8 folds** when `horizon <= 5`, otherwise **5 folds** (`horizon > 5`).
+- **Test Window Size:** **63** trading days per fold (`test_size = 63`).
+- **Minimum Training Window:** At least **756** trading days (`min_train = 756`), scaling down adaptively only if available history is shorter.
+- **Purging:** Equal to the forecast `horizon` (`purge = horizon`), excluding training observations whose label window overlaps with test observations (`train_end + purge <= test_start`).
+- **Embargo:** Set equal to `horizon` for API compatibility (`embargo = horizon`), unused in expanding walk-forward splits because folds strictly train on earlier history and test on subsequent out-of-sample blocks.
+- **Holdout Conformal Evaluation:** When at least 4 folds run, the conformal calibrator is fit on earlier calibration folds (`n_cal_folds = max(2, len(unique_folds) - 2)`, e.g. folds 1–6 out of 8), and true empirical PICP/MPIW coverage metrics are evaluated strictly on the final unseen holdout folds.
 - **Benchmarked Baselines:** Every model version explicitly tracks:
   - **Always-Up Directional Accuracy:** Directional accuracy of always predicting a positive return.
   - **Zero-Return MAE:** Mean absolute error of predicting zero return ($P_{t+h} = P_t$).
@@ -136,9 +139,9 @@ The production stack is deployed across three managed tiers:
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                    Vercel (Frontend SPA)                    │
-│   React 18 + Vite + Plotly + Tailwind + Vercel Functions    │
-│   • Demo banner on backend cold start / downtime            │
-│   • Relative routing for /api/sentiment (Vercel serverless) │
+│   React 18 + Vite + Plotly + Tailwind                       │
+│   • Live GET /api/health server badge (Online/Offline/Start)│
+│   • Startup / offline banner with Retry button              │
 └──────────────────────────────┬──────────────────────────────┘
                                │ HTTPS API Requests (120s timeout)
 ┌──────────────────────────────▼──────────────────────────────┐
@@ -158,9 +161,9 @@ The production stack is deployed across three managed tiers:
 ```
 
 ### Cold Starts & Resilience
-- **Render Cold Start:** Render free tier instances spin down after inactivity. On initial load, the frontend sends a background ping to `/api/health` and displays a tactile `"Waking up forecasting server…"` indicator. Heavy requests (`/api/forecast`, `/api/retrain`) use a 120-second timeout, while light GETs use a 12-second timeout.
-- **Demo Mode Banner:** If the backend is unreachable or waking, the frontend falls back to simulated forecasts marked `is_seeded_demo=true`. A prominent banner warns that predictions are simulated, and mock forecasts are never written to the shared database.
-- **Single Source of Truth:** All runs, points, ghosts, and model scores are read exclusively from the backend database. Browser-side mock reconciliation is disabled.
+- **Render Cold Start & Server Status:** Render free tier instances spin down after inactivity. On initial load, the frontend sends a wake-up ping to `/api/health` (60-second timeout) while showing `Server: Starting` and `"The forecasting server is starting up. This can take up to a minute. Please wait…"`. Light GETs use a 25-second timeout, while `/api/forecast` and `/api/retrain` use a 120-second timeout.
+- **No Fake / Mock Fallbacks:** The frontend never generates simulated prices, forecasts, or models in the browser. If the backend is unreachable or offline, the header badge reflects `Server: Offline` and an explicit notice with a **Retry** button is shown.
+- **Single Source of Truth:** All runs, points, ghosts, and model scores are read exclusively from the backend API and PostgreSQL database.
 
 ---
 
